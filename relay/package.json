@@ -8,8 +8,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "dev": "tsc && node dist/server.js",
-    "test": "node --test \"test/**/*.test.mjs\"",
-    "pretest": "node scripts/assert-tests-exist.mjs"
+    "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
     "node-pty": "^1.0.0",
