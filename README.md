@@ -108,6 +108,18 @@ code the relay printed.
 | `RELAY_MAX_CLIENTS` | `1` | Devices allowed at once |
 | `RELAY_PAIR_WINDOW_MIN` | `10` | Minutes an unpaired token stays valid |
 | `RELAY_RESET` | unset | Forget the existing pairing and issue a new token |
+| `RELAY_STATE_DIR` | `~/.claude-terminal` | Where the certificate and pairing token live |
+
+## Tests
+
+```bash
+cd relay && npm test
+```
+
+Five behavioural tests covering the claims in `SECURITY.md`: both startup
+refusals, token rejection, and the one device cap. They run the built server as
+a real process, because the guards call `process.exit` and importing a function
+would not prove the process refuses to come up.
 
 ## Security
 

@@ -34,6 +34,12 @@ jobs:
       - name: Compile
         run: npm run build
 
+      # Exercises the guards SECURITY.md claims: the two startup refusals,
+      # token rejection, and the one-device cap. Runs against the built server
+      # as a real process, because those guards call process.exit.
+      - name: Test
+        run: npm test
+
       - name: Audit
         run: npm audit --audit-level=high
 

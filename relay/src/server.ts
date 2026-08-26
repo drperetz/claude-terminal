@@ -31,7 +31,8 @@ const USE_TLS = process.env.RELAY_TLS !== "false";
 // Plaintext puts the pairing token on the wire in the clear on every connect.
 // Make the operator say so out loud rather than defaulting into it.
 const INSECURE_ACK = process.env.RELAY_INSECURE === "true";
-const CERT_DIR = path.join(os.homedir(), ".claude-terminal");
+// Overridable so a test run cannot clobber a real pairing on the machine.
+const CERT_DIR = process.env.RELAY_STATE_DIR || path.join(os.homedir(), ".claude-terminal");
 const CERT_PATH = path.join(CERT_DIR, "cert.pem");
 const KEY_PATH = path.join(CERT_DIR, "key.pem");
 const TOKEN_PATH = path.join(CERT_DIR, "pair-token.json");
