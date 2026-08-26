@@ -1,0 +1,70 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  relay:
+    # The relay is Windows first (ConPTY through node-pty), so verify it on the
+    # platform it actually ships to, native module build included.
+    name: relay (windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: relay/package-lock.json
+
+      # No --ignore-scripts: this is the run that proves node-pty's native
+      # build actually works on the target platform.
+      - name: Install (native build included)
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Compile
+        run: npm run build
+
+      - name: Audit
+        run: npm audit --audit-level=high
+
+  ios:
+    name: ios app
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: ios/ClaudeTerminal
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      # .xcodeproj is generated, not committed. project.yml is the source.
+      - name: Generate project
+        run: xcodegen generate
+
+      # Simulator build with signing off: compiles every Swift file without
+      # needing a developer certificate in CI. No pipe to a formatter here,
+      # because a pipe would replace xcodebuild's exit code with the
+      # formatter's and turn a failed build green.
+      - name: Build
+        run: |
+          xcodebuild build \
+            -project ClaudeTerminal.xcodeproj \
+            -scheme ClaudeTerminal \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=
