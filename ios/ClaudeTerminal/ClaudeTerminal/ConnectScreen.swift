@@ -92,7 +92,9 @@ struct ConnectScreen: View {
                 VStack(spacing: 6) {
                     Text("On your PC, run:")
                         .foregroundColor(ClaudeTheme.subtle)
-                    Text("npx claude-terminal-relay")
+                    // Must match how the relay actually starts. There is no
+                    // published npm package; the relay is built from the repo.
+                    Text("start-relay.bat")
                         .foregroundColor(ClaudeTheme.permission)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
