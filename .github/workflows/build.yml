@@ -61,12 +61,16 @@ jobs:
       # SwiftTerm ships a build-tool plugin. Xcode refuses to run an
       # unvalidated package plugin non-interactively, which failed the build
       # during Prepare packages before a single Swift file was compiled.
+      #
+      # Target the simulator through -destination only. Passing -sdk applies
+      # to every target including the plugin's host tool, so the generator
+      # gets built for the simulator and the macOS executable the plugin
+      # needs is never produced.
       - name: Build
         run: |
           xcodebuild build \
             -project ClaudeTerminal.xcodeproj \
             -scheme ClaudeTerminal \
-            -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -configuration Debug \
             -skipPackagePluginValidation \
