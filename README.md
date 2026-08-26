@@ -11,6 +11,7 @@ back.
 Pair once by scanning a QR code. The session survives the app going to the
 background: reconnect and the relay replays its scrollback.
 
+[![build](https://github.com/MaxWynnDev/claude-terminal/actions/workflows/build.yml/badge.svg)](https://github.com/MaxWynnDev/claude-terminal/actions/workflows/build.yml)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/relay-Windows-blue)
 ![platform](https://img.shields.io/badge/app-iOS%2017%2B-blue)
