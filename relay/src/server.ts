@@ -1,259 +1,48 @@
 /**
  * Claude Terminal Relay Server
  *
- * Spawns Claude Code in a Windows ConPTY and streams raw terminal I/O
- * over WebSocket to the iOS app. The iOS app renders the ANSI output
- * using SwiftTerm, producing a byte-perfect mirror of the PC terminal.
+ * Spawns Claude Code in a pseudo-terminal and streams raw terminal I/O over
+ * WebSocket to the iOS app, which renders the ANSI output with SwiftTerm to
+ * produce a byte-perfect mirror of the PC terminal.
  *
  * Protocol (4 message types):
- *   Client → Server:  { type: "input",  data: "<base64 keystrokes>" }
- *   Client → Server:  { type: "resize", cols: N, rows: N }
- *   Server → Client:  { type: "output", data: "<base64 ANSI bytes>" }
- *   Server → Client:  { type: "ping" }
+ *   Client -> Server:  { type: "input",  data: "<base64 keystrokes>" }
+ *   Client -> Server:  { type: "resize", cols: N, rows: N }
+ *   Server -> Client:  { type: "output", data: "<base64 ANSI bytes>" }
+ *   Server -> Client:  { type: "ping" }
+ *
+ * Wiring only. The pieces live in config, certs, pairing, pty, and net.
  */
 
-import { spawn as ptySpawn, type IPty } from "node-pty";
 import { WebSocketServer, WebSocket } from "ws";
-import * as crypto from "crypto";
 import * as https from "https";
 import * as http from "http";
-import * as fs from "fs";
-import * as path from "path";
-import * as os from "os";
 // @ts-ignore - no types available
 import qrcode from "qrcode-terminal";
 
-// ── Config ──────────────────────────────────────────────────────────────────
-
-const PORT = parseInt(process.env.RELAY_PORT || "7681", 10);
-const BIND_ADDR = process.env.RELAY_BIND || "0.0.0.0";
-const USE_TLS = process.env.RELAY_TLS !== "false";
-// Plaintext puts the pairing token on the wire in the clear on every connect.
-// Make the operator say so out loud rather than defaulting into it.
-const INSECURE_ACK = process.env.RELAY_INSECURE === "true";
-// Overridable so a test run cannot clobber a real pairing on the machine.
-const CERT_DIR = process.env.RELAY_STATE_DIR || path.join(os.homedir(), ".claude-terminal");
-const CERT_PATH = path.join(CERT_DIR, "cert.pem");
-const KEY_PATH = path.join(CERT_DIR, "key.pem");
-const TOKEN_PATH = path.join(CERT_DIR, "pair-token.json");
-const SHELL = process.env.RELAY_SHELL || "claude";
-const SKIP_PERMISSIONS = process.env.RELAY_SKIP_PERMISSIONS === "true";
-const RESET_PAIRING = process.env.RELAY_RESET === "true";
-// One phone per relay. A second holder of the token would otherwise attach to
-// the same live PTY, receive the whole scrollback, and be able to type.
-const MAX_CLIENTS = Math.max(1, parseInt(process.env.RELAY_MAX_CLIENTS || "1", 10));
-// An unpaired token is a bearer credential sitting on screen as a QR code.
-// Give it a short life so a stale screenshot is not a permanent key.
-const PAIR_WINDOW_MS =
-  Math.max(1, parseInt(process.env.RELAY_PAIR_WINDOW_MIN || "10", 10)) * 60_000;
-const DEFAULT_COLS = 120;
-const DEFAULT_ROWS = 30;
-const PING_INTERVAL_MS = 10_000;
-const OUTPUT_THROTTLE_MS = 16; // ~60fps max
-
-// ── TLS Certificate Generation ──────────────────────────────────────────────
-
-function ensureCertDir(): void {
-  if (!fs.existsSync(CERT_DIR)) {
-    fs.mkdirSync(CERT_DIR, { recursive: true });
-  }
-}
-
-import { execSync } from "child_process";
-
-function generateSelfSignedCert(): { cert: string; key: string } {
-
-  ensureCertDir();
-
-  execSync(
-    `openssl req -x509 -newkey rsa:2048 -keyout "${KEY_PATH}" -out "${CERT_PATH}" ` +
-      `-days 365 -nodes -subj "/CN=claude-terminal-relay"`,
-    { stdio: "pipe" }
-  );
-
-  return {
-    cert: fs.readFileSync(CERT_PATH, "utf-8"),
-    key: fs.readFileSync(KEY_PATH, "utf-8"),
-  };
-}
-
-/**
- * SHA-256 of the certificate in DER form.
- *
- * The relay self-signs, so a client cannot validate it against a CA. The app
- * pins this fingerprint instead: it arrives out of band inside the QR code,
- * and the app refuses any TLS session presenting a different certificate.
- * Without this, TLS here would encrypt against a passive sniffer but do
- * nothing against an active machine-in-the-middle on the same network.
- */
-function certFingerprint(certPem: string): string {
-  const body = certPem
-    .replace(/-----BEGIN CERTIFICATE-----/g, "")
-    .replace(/-----END CERTIFICATE-----/g, "")
-    .replace(/\s+/g, "");
-  const der = Buffer.from(body, "base64");
-  return crypto.createHash("sha256").update(der).digest("hex");
-}
-
-function loadOrCreateCerts(): { cert: string; key: string } | null {
-  if (!USE_TLS) return null;
-
-  if (fs.existsSync(CERT_PATH) && fs.existsSync(KEY_PATH)) {
-    return {
-      cert: fs.readFileSync(CERT_PATH, "utf-8"),
-      key: fs.readFileSync(KEY_PATH, "utf-8"),
-    };
-  }
-
-  console.log("Generating self-signed TLS certificate...");
-  return generateSelfSignedCert();
-}
-
-// ── Pairing Token ───────────────────────────────────────────────────────────
-
-interface PairToken {
-  token: string;
-  createdAt: string;
-  paired: boolean;
-  deviceName?: string;
-}
-
-function generatePairToken(): string {
-  ensureCertDir();
-  const token = crypto.randomBytes(32).toString("hex");
-  const data: PairToken = {
-    token,
-    createdAt: new Date().toISOString(),
-    paired: false,
-  };
-  // 0600: this token grants a shell. A no-op on Windows, correct elsewhere.
-  fs.writeFileSync(TOKEN_PATH, JSON.stringify(data, null, 2), { mode: 0o600 });
-  return token;
-}
-
-/** An unpaired token is only valid inside the pairing window. */
-function pairWindowExpired(data: PairToken): boolean {
-  if (data.paired) return false;
-  const created = Date.parse(data.createdAt);
-  if (Number.isNaN(created)) return true;
-  return Date.now() - created > PAIR_WINDOW_MS;
-}
-
-/** Compare bearer tokens without leaking length or position through timing. */
-function tokenMatches(candidate: string | null, expected: string): boolean {
-  if (!candidate) return false;
-  const a = Buffer.from(candidate);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
-function loadPairToken(): PairToken | null {
-  if (!fs.existsSync(TOKEN_PATH)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(TOKEN_PATH, "utf-8"));
-  } catch {
-    return null;
-  }
-}
-
-function markPaired(deviceName: string): void {
-  const data = loadPairToken();
-  if (data) {
-    data.paired = true;
-    data.deviceName = deviceName;
-    fs.writeFileSync(TOKEN_PATH, JSON.stringify(data, null, 2));
-  }
-}
-
-// ── PTY Management ──────────────────────────────────────────────────────────
-
-interface PtySession {
-  pty: IPty;
-  clients: Set<WebSocket>;
-  scrollbackBuffer: Buffer[];
-  maxScrollback: number;
-}
-
-function createPtySession(cols: number, rows: number): PtySession {
-  // Determine shell and args
-  let shellCmd: string;
-  let shellArgs: string[];
-
-  if (SHELL === "claude") {
-    shellCmd = "claude";
-    shellArgs = SKIP_PERMISSIONS ? ["--dangerously-skip-permissions"] : [];
-  } else {
-    // The relay is developed on Windows but the PTY layer is cross-platform.
-    // Do not hand a POSIX host "cmd.exe".
-    shellCmd =
-      process.platform === "win32"
-        ? process.env.COMSPEC || "cmd.exe"
-        : process.env.SHELL || "/bin/bash";
-    shellArgs = [];
-  }
-
-  console.log(`Spawning PTY: ${shellCmd} ${shellArgs.join(" ")}`);
-  console.log(`Terminal size: ${cols}x${rows}`);
-
-  const pty = ptySpawn(shellCmd, shellArgs, {
-    name: "xterm-256color",
-    cols,
-    rows,
-    cwd: os.homedir(),
-    env: {
-      ...process.env,
-      TERM: "xterm-256color",
-      COLORTERM: "truecolor",
-    } as Record<string, string>,
-  });
-
-  const session: PtySession = {
-    pty,
-    clients: new Set(),
-    scrollbackBuffer: [],
-    maxScrollback: 5000, // keep last 5000 chunks for reconnection
-  };
-
-  return session;
-}
-
-// ── Output Throttling ───────────────────────────────────────────────────────
-
-class OutputThrottler {
-  private pending: Buffer[] = [];
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private callback: (data: Buffer) => void;
-
-  constructor(callback: (data: Buffer) => void) {
-    this.callback = callback;
-  }
-
-  push(data: Buffer): void {
-    this.pending.push(data);
-    if (!this.timer) {
-      this.timer = setTimeout(() => this.flush(), OUTPUT_THROTTLE_MS);
-    }
-  }
-
-  private flush(): void {
-    this.timer = null;
-    if (this.pending.length === 0) return;
-    const combined = Buffer.concat(this.pending);
-    this.pending = [];
-    this.callback(combined);
-  }
-
-  destroy(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-    this.pending = [];
-  }
-}
-
-// ── WebSocket Server ────────────────────────────────────────────────────────
+import {
+  PORT,
+  BIND_ADDR,
+  USE_TLS,
+  INSECURE_ACK,
+  SHELL,
+  SKIP_PERMISSIONS,
+  RESET_PAIRING,
+  MAX_CLIENTS,
+  DEFAULT_COLS,
+  DEFAULT_ROWS,
+  PING_INTERVAL_MS,
+} from "./config.js";
+import { certFingerprint, loadOrCreateCerts } from "./certs.js";
+import {
+  generatePairToken,
+  loadPairToken,
+  markPaired,
+  pairWindowExpired,
+  tokenMatches,
+} from "./pairing.js";
+import { createPtySession, OutputThrottler, type PtySession } from "./pty.js";
+import { getLocalIP } from "./net.js";
 
 async function main(): Promise<void> {
   let certs: { cert: string; key: string } | null = null;
@@ -574,42 +363,6 @@ async function main(): Promise<void> {
 
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
-}
-
-// ── Utilities ───────────────────────────────────────────────────────────────
-
-function getLocalIP(): string {
-  const interfaces = os.networkInterfaces();
-
-  // Skip VPN/virtual adapters — prefer real Ethernet/Wi-Fi
-  const skipPatterns = [
-    "tailscale", "zt", "zerotier", "tun", "tap", "vpn",
-    "vethernet", "docker", "vmware", "virtualbox", "hyper-v",
-    "wsl", "loopback",
-  ];
-
-  // First pass: find a real adapter (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
-  for (const name of Object.keys(interfaces)) {
-    const lower = name.toLowerCase();
-    if (skipPatterns.some((p) => lower.includes(p))) continue;
-
-    for (const iface of interfaces[name] || []) {
-      if (iface.family === "IPv4" && !iface.internal) {
-        return iface.address;
-      }
-    }
-  }
-
-  // Fallback: any non-internal IPv4
-  for (const name of Object.keys(interfaces)) {
-    for (const iface of interfaces[name] || []) {
-      if (iface.family === "IPv4" && !iface.internal) {
-        return iface.address;
-      }
-    }
-  }
-
-  return "127.0.0.1";
 }
 
 // ── Entry Point ─────────────────────────────────────────────────────────────
