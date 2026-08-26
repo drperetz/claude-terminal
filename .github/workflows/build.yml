@@ -73,8 +73,53 @@ jobs:
             -scheme ClaudeTerminal \
             -destination 'generic/platform=iOS Simulator' \
             -configuration Debug \
+            -derivedDataPath dd \
             -skipPackagePluginValidation \
             -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=
+
+      # A build that compiles is not a build that runs. Boot a simulator,
+      # install, launch, and capture what the app actually draws. Compiling
+      # proves the types line up; it says nothing about whether the first
+      # screen renders.
+      - name: Launch in a simulator and screenshot
+        run: |
+          set -euo pipefail
+
+          APP="dd/Build/Products/Debug-iphonesimulator/ClaudeTerminal.app"
+          test -d "$APP" || { echo "no .app produced at $APP"; exit 1; }
+
+          # Pick whatever iPhone this runner image actually has rather than
+          # guessing a device name that may not exist.
+          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | test("iPhone"))][0].udid')
+          test -n "$UDID" && test "$UDID" != "null" || { echo "no iPhone simulator available"; exit 1; }
+          echo "simulator: $UDID"
+
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" com.claudeterminal.app
+
+          # Give SwiftUI a moment to draw the first frame.
+          sleep 8
+
+          xcrun simctl io "$UDID" screenshot connect-screen.png
+          test -s connect-screen.png || { echo "screenshot is empty"; exit 1; }
+          echo "captured $(stat -f%z connect-screen.png) bytes"
+
+          # If the process died on launch, the screenshot would be of a blank
+          # springboard. Assert it is still running.
+          xcrun simctl spawn "$UDID" launchctl list \
+            | grep -q com.claudeterminal.app \
+            || { echo "app is not running after launch"; exit 1; }
+          echo "app still running after launch"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: connect-screen
+          path: ios/ClaudeTerminal/connect-screen.png
+          if-no-files-found: error
