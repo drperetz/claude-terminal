@@ -16,9 +16,14 @@ background: reconnect and the relay replays its scrollback.
 ![platform](https://img.shields.io/badge/relay-Windows-blue)
 ![platform](https://img.shields.io/badge/app-iOS%2017%2B-blue)
 
-> **Screenshots wanted.** This README has no images yet. If you build it, a
-> screenshot of the terminal view on a real device is the most useful thing you
-> could contribute.
+<img src="docs/connect-screen.png" alt="The Claude Terminal connect screen on iOS" width="300">
+
+<sub>Captured by CI. Every build boots a simulator, installs the app, launches
+it, and screenshots what it draws, so this image cannot drift from the code.</sub>
+
+> **Wanted:** a shot of the terminal view mirroring a live session on a real
+> device. That one needs a running relay and a completed pairing, so CI cannot
+> produce it.
 
 ---
 
