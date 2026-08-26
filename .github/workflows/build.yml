@@ -57,6 +57,10 @@ jobs:
       # needing a developer certificate in CI. No pipe to a formatter here,
       # because a pipe would replace xcodebuild's exit code with the
       # formatter's and turn a failed build green.
+      #
+      # SwiftTerm ships a build-tool plugin. Xcode refuses to run an
+      # unvalidated package plugin non-interactively, which failed the build
+      # during Prepare packages before a single Swift file was compiled.
       - name: Build
         run: |
           xcodebuild build \
@@ -65,6 +69,8 @@ jobs:
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -configuration Debug \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=
