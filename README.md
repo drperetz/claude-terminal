@@ -18,8 +18,10 @@ background: reconnect and the relay replays its scrollback.
 
 <img src="docs/connect-screen.png" alt="The Claude Terminal connect screen on iOS" width="300">
 
-<sub>Captured by CI. Every build boots a simulator, installs the app, launches
-it, and screenshots what it draws, so this image cannot drift from the code.</sub>
+<sub>Captured by CI, which boots a simulator, installs the app, launches it,
+screenshots what it draws, and fails if the process died on launch. Every build
+publishes a fresh capture as an artifact; this committed copy is refreshed by
+hand, so treat it as accurate as of the last commit that touched the UI.</sub>
 
 > **Wanted:** a shot of the terminal view mirroring a live session on a real
 > device. That one needs a running relay and a completed pairing, so CI cannot
